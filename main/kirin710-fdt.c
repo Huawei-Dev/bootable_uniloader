@@ -386,21 +386,26 @@ static int k710_fdt_select_panel(void *dst, const void *src)
     char path[K710_LCD_PATH_MAX], check_path[K710_LCD_PATH_MAX];
     char type[K710_LCD_TYPE_MAX], check_type[K710_LCD_TYPE_MAX];
     int ret, selected, panel, len, matched, enabled;
-    const char *value;
+    int dst_panel, dst_len;
+    const char *value, *dst_bl;
 
     ret = k710_fdt_source_panel(src, &wanted);
     if (ret)
         return ret;
+
     ret = k710_fdt_scan_panel(dst, &wanted, path, sizeof(path),
                                type, sizeof(type), &matched, &enabled);
     if (ret)
         return ret;
+
     ret = k710_fdt_disable_other_panels(dst, path);
     if (ret)
         return ret;
+
     selected = fdt_path_offset(dst, path);
     if (selected < 0)
         return selected;
+
     ret = fdt_setprop(dst, selected, "status", "ok", sizeof("ok"));
     if (ret)
         return ret;
@@ -408,6 +413,7 @@ static int k710_fdt_select_panel(void *dst, const void *src)
     panel = fdt_path_offset(dst, "/huawei,lcd_panel");
     if (panel < 0)
         return panel;
+
     ret = fdt_setprop(dst, panel, "lcd_panel_type", type, strlen(type) + 1);
     if (ret)
         return ret;
@@ -418,32 +424,108 @@ static int k710_fdt_select_panel(void *dst, const void *src)
     panel = fdt_path_offset(src, "/huawei,lcd_panel");
     if (panel < 0)
         return panel;
+
     value = fdt_getprop(src, panel, "lcd-bias-ic-name", &len);
     if (value) {
         if (!k710_fdt_single_string(value, len))
             return -FDT_ERR_BADVALUE;
+
         ret = k710_fdt_copy_prop(dst, src, "/huawei,lcd_panel",
-                                  "/huawei,lcd_panel", "lcd-bias-ic-name");
+                                 "/huawei,lcd_panel", "lcd-bias-ic-name");
         if (ret)
             return ret;
+
+        printk(KERN_NOTICE,
+               "[%s:02] OK bias IC imported: '%s'\n",
+               kirin710_product_name(), value);
     } else if (len != -FDT_ERR_NOTFOUND) {
         return -FDT_ERR_BADVALUE;
+    } else {
+        printk(KERN_NOTICE,
+               "[%s:02] No firmware bias IC property\n",
+               kirin710_product_name());
+    }
+
+    /* Import the firmware-selected backlight IC only when
+     * the destination property is absent or set to "default".
+     *
+     * Preserve explicit EMUI10 configurations such as blpwm_blic.
+     */
+    dst_panel = fdt_path_offset(dst, "/huawei,lcd_panel");
+    if (dst_panel < 0)
+        return dst_panel;
+
+    dst_bl = fdt_getprop(dst, dst_panel, "lcd-bl-ic-name", &dst_len);
+
+    if (dst_bl) {
+        if (!k710_fdt_single_string(dst_bl, dst_len))
+            return -FDT_ERR_BADVALUE;
+    } else if (dst_len != -FDT_ERR_NOTFOUND) {
+        return -FDT_ERR_BADVALUE;
+    }
+
+    value = fdt_getprop(src, panel, "lcd-bl-ic-name", &len);
+
+    if (value) {
+        if (!k710_fdt_single_string(value, len))
+            return -FDT_ERR_BADVALUE;
+
+        if (!dst_bl || !strcmp(dst_bl, "default")) {
+            ret = k710_fdt_copy_prop(dst, src, "/huawei,lcd_panel",
+                                     "/huawei,lcd_panel", "lcd-bl-ic-name");
+            if (ret)
+                return ret;
+
+            /* Reacquire destination offset after FDT modification. */
+            dst_panel = fdt_path_offset(dst, "/huawei,lcd_panel");
+            if (dst_panel < 0)
+                return dst_panel;
+
+            dst_bl = fdt_getprop(dst, dst_panel,
+                                 "lcd-bl-ic-name", &dst_len);
+
+            if (!k710_fdt_single_string(dst_bl, dst_len) ||
+                strcmp(dst_bl, value))
+                return -FDT_ERR_BADVALUE;
+
+            printk(KERN_NOTICE,
+                   "[%s:02] OK backlight IC imported: '%s'\n",
+                   kirin710_product_name(), dst_bl);
+        } else {
+            printk(KERN_NOTICE,
+                   "[%s:02] Keep static backlight IC='%s', firmware='%s'\n",
+                   kirin710_product_name(), dst_bl, value);
+        }
+    } else if (len != -FDT_ERR_NOTFOUND) {
+        return -FDT_ERR_BADVALUE;
+    } else {
+        printk(KERN_NOTICE,
+               "[%s:02] No firmware backlight IC; keep '%s'\n",
+               kirin710_product_name(),
+               dst_bl ? dst_bl : "<absent>");
     }
 
     ret = k710_fdt_scan_panel(dst, &wanted, check_path, sizeof(check_path),
                                check_type, sizeof(check_type), &matched,
                                &enabled);
-    if (ret || enabled != 1 || strcmp(check_path, path) || strcmp(type, check_type))
+
+    if (ret || enabled != 1 || strcmp(check_path, path) ||
+        strcmp(type, check_type))
         return ret ? ret : -FDT_ERR_BADVALUE;
+
     panel = fdt_path_offset(dst, "/huawei,lcd_panel");
     if (panel < 0)
         return panel;
+
     value = fdt_getprop(dst, panel, "lcd_panel_type", &len);
+
     if (!k710_fdt_single_string(value, len) || strcmp(type, value))
         return -FDT_ERR_BADVALUE;
+
     printk(KERN_NOTICE, "[%s:02] OK LCD name='%s' model='%s'\n",
            kirin710_product_name(), wanted.name,
            wanted.have_model ? wanted.model : "<absent>");
+
     return 0;
 }
 
